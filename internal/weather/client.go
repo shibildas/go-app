@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"net"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -79,9 +80,28 @@ func WithHTTPClient(hc *http.Client) Option {
 
 // NewClient constructs a configured Open-Meteo Client.
 func NewClient(opts ...Option) *Client {
+	dialer := &net.Dialer{
+		Timeout:   6 * time.Second,
+		KeepAlive: 30 * time.Second,
+	}
+	transport := &http.Transport{
+		Proxy: http.ProxyFromEnvironment,
+		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			if conn, err := dialer.DialContext(ctx, "tcp4", addr); err == nil {
+				return conn, nil
+			}
+			return dialer.DialContext(ctx, network, addr)
+		},
+		MaxIdleConns:          32,
+		IdleConnTimeout:       60 * time.Second,
+		TLSHandshakeTimeout:   8 * time.Second,
+		ExpectContinueTimeout: 1 * time.Second,
+	}
+
 	c := &Client{
 		httpClient: &http.Client{
-			Timeout: 8 * time.Second,
+			Timeout:   20 * time.Second,
+			Transport: transport,
 		},
 		forecastURL:  defaultForecastURL,
 		geocodingURL: defaultGeocodingURL,
@@ -289,24 +309,24 @@ type forecastResponse struct {
 		WindDirection int     `json:"wind_direction_10m"`
 	} `json:"current"`
 	Hourly struct {
-		Time        []string  `json:"time"`
-		Temperature []float64 `json:"temperature_2m"`
-		PrecipProb  []int     `json:"precipitation_probability"`
-		WeatherCode []int     `json:"weather_code"`
-		IsDay       []int     `json:"is_day"`
-		WindSpeed   []float64 `json:"wind_speed_10m"`
-		UVIndex     []float64 `json:"uv_index"`
+		Time        []string   `json:"time"`
+		Temperature []*float64 `json:"temperature_2m"`
+		PrecipProb  []*int     `json:"precipitation_probability"`
+		WeatherCode []*int     `json:"weather_code"`
+		IsDay       []*int     `json:"is_day"`
+		WindSpeed   []*float64 `json:"wind_speed_10m"`
+		UVIndex     []*float64 `json:"uv_index"`
 	} `json:"hourly"`
 	Daily struct {
-		Time         []string  `json:"time"`
-		WeatherCode  []int     `json:"weather_code"`
-		TempMax      []float64 `json:"temperature_2m_max"`
-		TempMin      []float64 `json:"temperature_2m_min"`
-		Sunrise      []string  `json:"sunrise"`
-		Sunset       []string  `json:"sunset"`
-		UVIndexMax   []float64 `json:"uv_index_max"`
-		PrecipMax    []int     `json:"precipitation_probability_max"`
-		WindSpeedMax []float64 `json:"wind_speed_10m_max"`
+		Time         []string   `json:"time"`
+		WeatherCode  []*int     `json:"weather_code"`
+		TempMax      []*float64 `json:"temperature_2m_max"`
+		TempMin      []*float64 `json:"temperature_2m_min"`
+		Sunrise      []string   `json:"sunrise"`
+		Sunset       []string   `json:"sunset"`
+		UVIndexMax   []*float64 `json:"uv_index_max"`
+		PrecipMax    []*int     `json:"precipitation_probability_max"`
+		WindSpeedMax []*float64 `json:"wind_speed_10m_max"`
 	} `json:"daily"`
 }
 
@@ -452,12 +472,12 @@ func buildHourly(raw forecastResponse) []HourlyPoint {
 	out := make([]HourlyPoint, 0, endIdx-startIdx)
 	for i := startIdx; i < endIdx; i++ {
 		hDay := true
-		if i < len(raw.Hourly.IsDay) {
-			hDay = raw.Hourly.IsDay[i] == 1
+		if i < len(raw.Hourly.IsDay) && raw.Hourly.IsDay[i] != nil {
+			hDay = *raw.Hourly.IsDay[i] == 1
 		}
 		code := 0
-		if i < len(raw.Hourly.WeatherCode) {
-			code = raw.Hourly.WeatherCode[i]
+		if i < len(raw.Hourly.WeatherCode) && raw.Hourly.WeatherCode[i] != nil {
+			code = *raw.Hourly.WeatherCode[i]
 		}
 		cond, icon := DescribeWMO(code, hDay)
 		pt := HourlyPoint{
@@ -467,17 +487,17 @@ func buildHourly(raw forecastResponse) []HourlyPoint {
 			Icon:        icon,
 			IsDay:       hDay,
 		}
-		if i < len(raw.Hourly.Temperature) {
-			pt.TemperatureC = raw.Hourly.Temperature[i]
+		if i < len(raw.Hourly.Temperature) && raw.Hourly.Temperature[i] != nil {
+			pt.TemperatureC = *raw.Hourly.Temperature[i]
 		}
-		if i < len(raw.Hourly.PrecipProb) {
-			pt.PrecipProb = raw.Hourly.PrecipProb[i]
+		if i < len(raw.Hourly.PrecipProb) && raw.Hourly.PrecipProb[i] != nil {
+			pt.PrecipProb = *raw.Hourly.PrecipProb[i]
 		}
-		if i < len(raw.Hourly.WindSpeed) {
-			pt.WindSpeedKmh = raw.Hourly.WindSpeed[i]
+		if i < len(raw.Hourly.WindSpeed) && raw.Hourly.WindSpeed[i] != nil {
+			pt.WindSpeedKmh = *raw.Hourly.WindSpeed[i]
 		}
-		if i < len(raw.Hourly.UVIndex) {
-			pt.UVIndex = raw.Hourly.UVIndex[i]
+		if i < len(raw.Hourly.UVIndex) && raw.Hourly.UVIndex[i] != nil {
+			pt.UVIndex = *raw.Hourly.UVIndex[i]
 		}
 		out = append(out, pt)
 	}
@@ -489,8 +509,8 @@ func buildDaily(raw forecastResponse) []DailyPoint {
 	out := make([]DailyPoint, 0, n)
 	for i := 0; i < n; i++ {
 		code := 0
-		if i < len(raw.Daily.WeatherCode) {
-			code = raw.Daily.WeatherCode[i]
+		if i < len(raw.Daily.WeatherCode) && raw.Daily.WeatherCode[i] != nil {
+			code = *raw.Daily.WeatherCode[i]
 		}
 		cond, icon := DescribeWMO(code, true)
 		pt := DailyPoint{
@@ -499,20 +519,20 @@ func buildDaily(raw forecastResponse) []DailyPoint {
 			Condition:   cond,
 			Icon:        icon,
 		}
-		if i < len(raw.Daily.TempMax) {
-			pt.TempMaxC = raw.Daily.TempMax[i]
+		if i < len(raw.Daily.TempMax) && raw.Daily.TempMax[i] != nil {
+			pt.TempMaxC = *raw.Daily.TempMax[i]
 		}
-		if i < len(raw.Daily.TempMin) {
-			pt.TempMinC = raw.Daily.TempMin[i]
+		if i < len(raw.Daily.TempMin) && raw.Daily.TempMin[i] != nil {
+			pt.TempMinC = *raw.Daily.TempMin[i]
 		}
-		if i < len(raw.Daily.PrecipMax) {
-			pt.PrecipProbMax = raw.Daily.PrecipMax[i]
+		if i < len(raw.Daily.PrecipMax) && raw.Daily.PrecipMax[i] != nil {
+			pt.PrecipProbMax = *raw.Daily.PrecipMax[i]
 		}
-		if i < len(raw.Daily.UVIndexMax) {
-			pt.UVIndexMax = raw.Daily.UVIndexMax[i]
+		if i < len(raw.Daily.UVIndexMax) && raw.Daily.UVIndexMax[i] != nil {
+			pt.UVIndexMax = *raw.Daily.UVIndexMax[i]
 		}
-		if i < len(raw.Daily.WindSpeedMax) {
-			pt.WindSpeedMaxKmh = raw.Daily.WindSpeedMax[i]
+		if i < len(raw.Daily.WindSpeedMax) && raw.Daily.WindSpeedMax[i] != nil {
+			pt.WindSpeedMaxKmh = *raw.Daily.WindSpeedMax[i]
 		}
 		if i < len(raw.Daily.Sunrise) {
 			pt.Sunrise = raw.Daily.Sunrise[i]

@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/shibildas/go-weather/internal/weather"
 )
@@ -133,12 +134,27 @@ func handleWeather(svc WeatherService, logger *slog.Logger) http.HandlerFunc {
 				Latitude:  lat,
 				Longitude: lon,
 			}
+			revCh := make(chan weather.City, 1)
 			if loc.Name == "" {
-				if resolved, revErr := svc.ReverseGeocode(r.Context(), lat, lon); revErr == nil && resolved.Name != "" {
-					loc = resolved
-				}
+				go func() {
+					revCtx, cancel := context.WithTimeout(r.Context(), 2500*time.Millisecond)
+					defer cancel()
+					if resolved, revErr := svc.ReverseGeocode(revCtx, lat, lon); revErr == nil && resolved.Name != "" {
+						revCh <- resolved
+						return
+					}
+					revCh <- weather.City{}
+				}()
 			}
 			report, err = svc.GetWeather(r.Context(), loc)
+			if err == nil && loc.Name == "" {
+				if resolved := <-revCh; resolved.Name != "" {
+					report.Location.Name = resolved.Name
+					report.Location.Region = resolved.Region
+					report.Location.Country = resolved.Country
+					report.Location.CountryCode = resolved.CountryCode
+				}
+			}
 		case cityName != "":
 			report, err = svc.GetWeatherByCity(r.Context(), cityName)
 		default:
