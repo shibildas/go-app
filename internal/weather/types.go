@@ -60,13 +60,14 @@ type DailyPoint struct {
 
 // Report is the complete weather payload returned to clients.
 type Report struct {
-	Location    City              `json:"location"`
-	Timezone    string            `json:"timezone"`
-	FetchedAt   time.Time         `json:"fetchedAt"`
-	Cached      bool              `json:"cached"`
-	Current     CurrentConditions `json:"current"`
-	Hourly      []HourlyPoint     `json:"hourly"`
-	Daily       []DailyPoint      `json:"daily"`
+	Location  City              `json:"location"`
+	Timezone  string            `json:"timezone"`
+	FetchedAt time.Time         `json:"fetchedAt"`
+	Cached    bool              `json:"cached"`
+	Current   CurrentConditions `json:"current"`
+	Hourly    []HourlyPoint     `json:"hourly"`
+	Daily     []DailyPoint      `json:"daily"`
+	History   []DailyPoint      `json:"history"`
 }
 
 // DescribeWMO maps WMO weather interpretation codes to human-readable labels and icon keys.

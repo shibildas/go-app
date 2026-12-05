@@ -17,6 +17,7 @@ import (
 
 const (
 	defaultForecastURL  = "https://api.open-meteo.com/v1/forecast"
+	defaultArchiveURL   = "https://archive-api.open-meteo.com/v1/archive"
 	defaultFallbackURL  = "https://api.met.no/weatherapi/locationforecast/2.0/compact"
 	defaultGeocodingURL = "https://geocoding-api.open-meteo.com/v1/search"
 	defaultReverseURL   = "https://api.bigdatacloud.net/data/reverse-geocode-client"
@@ -472,6 +473,7 @@ func (c *Client) fetchOpenMeteo(ctx context.Context, loc City) (Report, error) {
 	params.Set("hourly", "temperature_2m,precipitation_probability,weather_code,is_day,wind_speed_10m,uv_index")
 	params.Set("daily", "weather_code,temperature_2m_max,temperature_2m_min,sunrise,sunset,uv_index_max,precipitation_probability_max,wind_speed_10m_max")
 	params.Set("timezone", "auto")
+	params.Set("past_days", "7")
 	params.Set("forecast_days", "7")
 	u.RawQuery = params.Encode()
 
@@ -505,6 +507,9 @@ func (c *Client) fetchOpenMeteo(ctx context.Context, loc City) (Report, error) {
 		loc.Name = fmt.Sprintf("%.2f°, %.2f°", loc.Latitude, loc.Longitude)
 	}
 
+	allDaily := buildDaily(raw)
+	history, daily := splitDailyHistory(allDaily, raw.Current.Time)
+
 	return Report{
 		Location:  loc,
 		Timezone:  raw.Timezone,
@@ -525,9 +530,78 @@ func (c *Client) fetchOpenMeteo(ctx context.Context, loc City) (Report, error) {
 			Icon:          icon,
 			IsDay:         isDay,
 		},
-		Hourly: buildHourly(raw),
-		Daily:  buildDaily(raw),
+		Hourly:  buildHourly(raw),
+		Daily:   daily,
+		History: history,
 	}, nil
+}
+
+// splitDailyHistory separates past days (< todayDate) from today and upcoming forecast days.
+func splitDailyHistory(all []DailyPoint, currentTime string) (history []DailyPoint, forecast []DailyPoint) {
+	today := ""
+	if len(currentTime) >= 10 {
+		today = currentTime[:10]
+	}
+	if today == "" {
+		return []DailyPoint{}, all
+	}
+	for _, d := range all {
+		if d.Date < today {
+			history = append(history, d)
+		} else {
+			forecast = append(forecast, d)
+		}
+	}
+	if history == nil {
+		history = []DailyPoint{}
+	}
+	if forecast == nil {
+		forecast = []DailyPoint{}
+	}
+	return history, forecast
+}
+
+// fetchHistoricalArchive fetches the past 7 days from Open-Meteo's Archive API (used when MET Norway serves current/forecast).
+func (c *Client) fetchHistoricalArchive(ctx context.Context, lat, lon float64) []DailyPoint {
+	end := time.Now().UTC().AddDate(0, 0, -1)
+	start := end.AddDate(0, 0, -6)
+
+	u, err := url.Parse(defaultArchiveURL)
+	if err != nil {
+		return []DailyPoint{}
+	}
+	params := u.Query()
+	params.Set("latitude", strconv.FormatFloat(lat, 'f', 4, 64))
+	params.Set("longitude", strconv.FormatFloat(lon, 'f', 4, 64))
+	params.Set("start_date", start.Format("2006-01-02"))
+	params.Set("end_date", end.Format("2006-01-02"))
+	params.Set("daily", "weather_code,temperature_2m_max,temperature_2m_min,sunrise,sunset,wind_speed_10m_max")
+	params.Set("timezone", "auto")
+	u.RawQuery = params.Encode()
+
+	histCtx, cancel := context.WithTimeout(ctx, 4*time.Second)
+	defer cancel()
+
+	req, err := http.NewRequestWithContext(histCtx, http.MethodGet, u.String(), nil)
+	if err != nil {
+		return []DailyPoint{}
+	}
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("User-Agent", defaultUserAgent)
+
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return []DailyPoint{}
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return []DailyPoint{}
+	}
+	var raw forecastResponse
+	if err := json.NewDecoder(resp.Body).Decode(&raw); err != nil {
+		return []DailyPoint{}
+	}
+	return buildDaily(raw)
 }
 
 type metNorwayResponse struct {
@@ -709,6 +783,8 @@ func (c *Client) fetchMetNorway(ctx context.Context, loc City) (Report, error) {
 		daily = append(daily, *dayMap[d])
 	}
 
+	history := c.fetchHistoricalArchive(ctx, loc.Latitude, loc.Longitude)
+
 	return Report{
 		Location:  loc,
 		Timezone:  "UTC",
@@ -728,8 +804,9 @@ func (c *Client) fetchMetNorway(ctx context.Context, loc City) (Report, error) {
 			Icon:          icon,
 			IsDay:         isDay,
 		},
-		Hourly: hourly,
-		Daily:  daily,
+		Hourly:  hourly,
+		Daily:   daily,
+		History: history,
 	}, nil
 }
 

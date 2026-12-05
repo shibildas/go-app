@@ -128,6 +128,22 @@ func TestGetWeatherAndCaching(t *testing.T) {
 	}
 }
 
+func TestSplitDailyHistory(t *testing.T) {
+	all := []DailyPoint{
+		{Date: "2026-12-03", TempMaxC: 11},
+		{Date: "2026-12-04", TempMaxC: 12},
+		{Date: "2026-12-05", TempMaxC: 14},
+		{Date: "2026-12-06", TempMaxC: 15},
+	}
+	hist, forecast := splitDailyHistory(all, "2026-12-05T14:00")
+	if len(hist) != 2 || hist[0].Date != "2026-12-03" || hist[1].Date != "2026-12-04" {
+		t.Fatalf("unexpected history: %+v", hist)
+	}
+	if len(forecast) != 2 || forecast[0].Date != "2026-12-05" || forecast[1].Date != "2026-12-06" {
+		t.Fatalf("unexpected forecast: %+v", forecast)
+	}
+}
+
 func TestGetWeatherByCityNotFound(t *testing.T) {
 	hc := &http.Client{
 		Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {

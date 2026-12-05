@@ -1,11 +1,13 @@
 (() => {
   const state = {
     unit: "C",
+    activeTab: "forecast",
     report: null,
     searchTimer: null,
   };
 
   const els = {
+    themeMeta: document.getElementById("theme-color-meta"),
     searchInput: document.getElementById("city-search"),
     searchResults: document.getElementById("city-results"),
     locateBtn: document.getElementById("locate-btn"),
@@ -17,6 +19,10 @@
     currentIcon: document.getElementById("current-icon"),
     currentCondition: document.getElementById("current-condition"),
     currentFeels: document.getElementById("current-feels"),
+    currentHiLo: document.getElementById("current-hi-lo"),
+    thermalLabel: document.getElementById("thermal-label"),
+    thermalMarker: document.getElementById("thermal-marker"),
+    historyDeltaInline: document.getElementById("history-delta-inline"),
     hourlyRange: document.getElementById("hourly-range"),
     updatedAt: document.getElementById("updated-at"),
     hourlyChart: document.getElementById("hourly-chart"),
@@ -29,19 +35,37 @@
     metricPressure: document.getElementById("metric-pressure"),
     metricUv: document.getElementById("metric-uv"),
     metricPrecip: document.getElementById("metric-precip"),
+    outlookSubtitle: document.getElementById("outlook-subtitle"),
+    tabForecast: document.getElementById("tab-forecast"),
+    tabHistory: document.getElementById("tab-history"),
+    panelForecast: document.getElementById("panel-forecast"),
+    panelHistory: document.getElementById("panel-history"),
     dailyList: document.getElementById("daily-list"),
+    histAvgHigh: document.getElementById("hist-avg-high"),
+    histAvgLow: document.getElementById("hist-avg-low"),
+    histDelta: document.getElementById("hist-delta"),
+    histDeltaDesc: document.getElementById("hist-delta-desc"),
+    historyList: document.getElementById("history-list"),
     statusBanner: document.getElementById("status-banner"),
     presets: Array.from(document.querySelectorAll(".preset-pill")),
   };
 
+  function toUnit(celsius) {
+    return state.unit === "F" ? (celsius * 9) / 5 + 32 : celsius;
+  }
+
   function formatTemp(celsius) {
-    const val = state.unit === "F" ? (celsius * 9) / 5 + 32 : celsius;
-    return `${Math.round(val)}°${state.unit}`;
+    return `${Math.round(toUnit(celsius))}°${state.unit}`;
   }
 
   function formatTempNum(celsius) {
-    const val = state.unit === "F" ? (celsius * 9) / 5 + 32 : celsius;
-    return `${Math.round(val)}°`;
+    return `${Math.round(toUnit(celsius))}°`;
+  }
+
+  function formatDelta(deltaC) {
+    const val = state.unit === "F" ? (deltaC * 9) / 5 : deltaC;
+    const sign = val > 0 ? "+" : "";
+    return `${sign}${val.toFixed(1)}°${state.unit}`;
   }
 
   function compassDirection(deg) {
@@ -60,8 +84,9 @@
     return iso.slice(11, 16);
   }
 
-  function formatDayName(dateStr, index) {
-    if (index === 0) return "Today";
+  function formatDayName(dateStr, index, isHistory = false) {
+    if (!isHistory && index === 0) return "Today";
+    if (isHistory && index === 0) return "Yesterday";
     const dt = new Date(`${dateStr}T12:00:00`);
     return dt.toLocaleDateString("en-US", { weekday: "short", month: "short", day: "numeric" });
   }
@@ -90,6 +115,56 @@
     }
   }
 
+  function resolveMood(current) {
+    switch (current.icon) {
+      case "clear-day":
+        return { key: "clear-day", phrase: "Clear daylight sky", themeColor: "#1b140f" };
+      case "clear-night":
+        return { key: "clear-night", phrase: "Still night sky", themeColor: "#0e121f" };
+      case "partly-cloudy-day":
+      case "partly-cloudy-night":
+        return {
+          key: current.isDay ? "partly-cloudy" : "clear-night",
+          phrase: current.isDay ? "Broken cloud cover" : "Quiet night clouds",
+          themeColor: current.isDay ? "#14181e" : "#0e121f",
+        };
+      case "rain":
+      case "drizzle":
+        return { key: "rain", phrase: "Rain moving through", themeColor: "#101721" };
+      case "snow":
+        return { key: "snow", phrase: "Cold snowfall", themeColor: "#161c24" };
+      case "storm":
+        return { key: "storm", phrase: "Active storm front", themeColor: "#12101e" };
+      case "fog":
+        return { key: "fog", phrase: "Low mist and haze", themeColor: "#1c1c1a" };
+      default:
+        return { key: "cloudy", phrase: "Overcast ceiling", themeColor: "#14181e" };
+    }
+  }
+
+  function resolveTemperatureBand(tempC) {
+    // Map -10°C..42°C onto 4%..96% track position
+    const pct = Math.min(96, Math.max(4, ((tempC + 10) / 52) * 100));
+    if (tempC <= 0) return { key: "freezing", label: "Freezing conditions", pct };
+    if (tempC <= 11) return { key: "cold", label: "Cold air", pct };
+    if (tempC <= 21) return { key: "mild", label: "Mild and temperate", pct };
+    if (tempC <= 30) return { key: "warm", label: "Warm conditions", pct };
+    return { key: "hot", label: "Hot thermal load", pct };
+  }
+
+  function applyAtmosphere(current) {
+    const mood = resolveMood(current);
+    const tempBand = resolveTemperatureBand(current.temperatureC);
+    document.documentElement.dataset.mood = mood.key;
+    document.documentElement.dataset.temp = tempBand.key;
+    if (els.themeMeta) {
+      els.themeMeta.setAttribute("content", mood.themeColor);
+    }
+    els.thermalLabel.textContent = tempBand.label;
+    els.thermalMarker.style.left = `${tempBand.pct.toFixed(1)}%`;
+    return { mood, tempBand };
+  }
+
   function showStatus(msg) {
     if (!msg) {
       els.statusBanner.hidden = true;
@@ -104,10 +179,10 @@
     if (!hourly || hourly.length === 0) return;
 
     const w = 600;
-    const h = 220;
+    const h = 210;
     const padX = 24;
-    const padTop = 34;
-    const padBottom = 34;
+    const padTop = 32;
+    const padBottom = 32;
 
     const temps = hourly.map((p) => p.temperatureC);
     const minT = Math.min(...temps);
@@ -132,16 +207,16 @@
     els.hourlyChart.innerHTML = `
       <svg viewBox="0 0 ${w} ${h}" class="curve-svg" aria-hidden="true">
         <defs>
-          <linearGradient id="kiln-heat-ramp" x1="0%" y1="100%" x2="0%" y2="0%">
-            <stop offset="0%" stop-color="var(--heat-2)" />
-            <stop offset="55%" stop-color="var(--heat-4)" />
-            <stop offset="100%" stop-color="var(--heat-6)" />
+          <linearGradient id="thermal-curve-ramp" x1="0%" y1="100%" x2="0%" y2="0%">
+            <stop offset="0%" stop-color="var(--temp-ramp-start)" />
+            <stop offset="55%" stop-color="var(--temp-ramp-mid)" />
+            <stop offset="100%" stop-color="var(--temp-ramp-end)" />
           </linearGradient>
         </defs>
         <line x1="${padX}" y1="${padTop}" x2="${w - padX}" y2="${padTop}" class="chart-grid-line" />
         <line x1="${padX}" y1="${(padTop + h - padBottom) / 2}" x2="${w - padX}" y2="${(padTop + h - padBottom) / 2}" class="chart-grid-line" />
         <line x1="${padX}" y1="${h - padBottom}" x2="${w - padX}" y2="${h - padBottom}" class="chart-axis" />
-        <path d="${linePath}" fill="none" stroke="url(#kiln-heat-ramp)" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" />
+        <path d="${linePath}" fill="none" stroke="url(#thermal-curve-ramp)" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" />
         <circle cx="${live.x.toFixed(1)}" cy="${live.y.toFixed(1)}" r="6" fill="var(--color-accent)" />
         <text x="${Math.min(Math.max(peak.x, 42), w - 42).toFixed(1)}" y="${Math.max(peak.y - 12, 18).toFixed(1)}" text-anchor="middle" class="chart-temp-label">${formatTemp(peak.pt.temperatureC)}</text>
         <text x="${padX}" y="${h - 8}" class="chart-label">Now</text>
@@ -150,7 +225,7 @@
       </svg>
     `;
 
-    const sampleIndices = [0, 4, 8, 12, 16, 20].filter((idx) => idx < hourly.length);
+    const sampleIndices = [0, 3, 6, 9, 12, 15, 18, 21].filter((idx) => idx < hourly.length);
     els.hourlyTicks.innerHTML = sampleIndices
       .map((idx) => {
         const pt = hourly[idx];
@@ -165,25 +240,32 @@
       .join("");
   }
 
-  function renderDaily(daily) {
-    if (!daily || daily.length === 0) return;
+  function renderDailyRows(targetEl, days, isHistory = false) {
+    if (!days || days.length === 0) {
+      targetEl.innerHTML = `<p class="empty-history">Historical observations are temporarily unavailable for this station.</p>`;
+      return;
+    }
 
-    const weekMin = Math.min(...daily.map((d) => d.tempMinC));
-    const weekMax = Math.max(...daily.map((d) => d.tempMaxC));
+    const ordered = isHistory ? [...days].reverse() : days;
+    const weekMin = Math.min(...ordered.map((d) => d.tempMinC));
+    const weekMax = Math.max(...ordered.map((d) => d.tempMaxC));
     const span = Math.max(weekMax - weekMin, 1);
 
-    els.dailyList.innerHTML = daily
+    targetEl.innerHTML = ordered
       .map((day, idx) => {
         const leftPct = ((day.tempMinC - weekMin) / span) * 100;
         const widthPct = Math.max(((day.tempMaxC - day.tempMinC) / span) * 100, 6);
+        const precipLabel = isHistory
+          ? `${Math.round(day.windSpeedMaxKmh)} km/h`
+          : `${day.precipProbMax}% rain`;
         return `
           <div class="daily-row" role="listitem">
-            <span class="daily-day">${formatDayName(day.date, idx)}</span>
+            <span class="daily-day">${formatDayName(day.date, idx, isHistory)}</span>
             <span class="daily-cond">
               <span class="weather-icon weather-icon--sm" aria-hidden="true">${weatherSvg(day.icon)}</span>
               <span>${day.condition}</span>
             </span>
-            <span class="daily-precip">${day.precipProbMax}% rain</span>
+            <span class="daily-precip">${precipLabel}</span>
             <span class="daily-temp daily-temp--min">${formatTempNum(day.tempMinC)}</span>
             <div class="range-rail" aria-hidden="true">
               <div class="range-fill" style="left:${leftPct.toFixed(1)}%;width:${widthPct.toFixed(1)}%"></div>
@@ -195,50 +277,55 @@
       .join("");
   }
 
-  function resolveMood(current) {
-    switch (current.icon) {
-      case "clear-day":
-        return { key: "clear-day", phrase: "Warm daylight clarity" };
-      case "clear-night":
-        return { key: "clear-night", phrase: "Still night sky" };
-      case "partly-cloudy-day":
-      case "partly-cloudy-night":
-        return { key: current.isDay ? "partly-cloudy" : "clear-night", phrase: current.isDay ? "Broken cloud cover" : "Quiet night clouds" };
-      case "rain":
-      case "drizzle":
-        return { key: "rain", phrase: "Wet air moving through" };
-      case "snow":
-        return { key: "snow", phrase: "Cold snowfall" };
-      case "storm":
-        return { key: "storm", phrase: "Active storm front" };
-      case "fog":
-        return { key: "fog", phrase: "Low mist and haze" };
-      default:
-        return { key: "cloudy", phrase: "Overcast ceiling" };
+  function renderHistorySummary(history, currentTempC, today) {
+    if (!history || history.length === 0) {
+      els.histAvgHigh.textContent = "0°";
+      els.histAvgLow.textContent = "0°";
+      els.histDelta.textContent = "0°";
+      els.histDeltaDesc.textContent = "Archive unavailable";
+      els.historyDeltaInline.textContent = "Past 7-day archive unavailable";
+      return;
     }
-  }
 
-  function applyMood(current) {
-    const mood = resolveMood(current);
-    document.documentElement.dataset.mood = mood.key;
-    return mood.phrase;
+    const avgHigh = history.reduce((sum, d) => sum + d.tempMaxC, 0) / history.length;
+    const avgLow = history.reduce((sum, d) => sum + d.tempMinC, 0) / history.length;
+    const histMean = (avgHigh + avgLow) / 2;
+    const todayMean = today ? (today.tempMaxC + today.tempMinC) / 2 : currentTempC;
+    const deltaC = todayMean - histMean;
+
+    els.histAvgHigh.textContent = formatTemp(avgHigh);
+    els.histAvgLow.textContent = formatTemp(avgLow);
+    els.histDelta.textContent = formatDelta(deltaC);
+
+    const direction = Math.abs(deltaC) < 0.4
+      ? "In line with past 7-day average"
+      : deltaC > 0
+        ? "Warmer than past 7-day average"
+        : "Cooler than past 7-day average";
+
+    els.histDeltaDesc.textContent = direction;
+    els.historyDeltaInline.textContent = `${formatDelta(deltaC)} vs 7-day avg`;
   }
 
   function renderReport(report) {
     state.report = report;
-    const { location, current, hourly, daily } = report;
-    const moodPhrase = applyMood(current);
+    const { location, current, hourly, daily, history } = report;
+    const { mood } = applyAtmosphere(current);
 
     els.cityHeading.textContent = location.name;
     const placeParts = [location.region, location.country].filter(Boolean);
     els.cityMeta.textContent = placeParts.length > 0
-      ? `${placeParts.join(", ")}. ${moodPhrase}.`
-      : `${report.timezone}. ${moodPhrase}.`;
+      ? `${placeParts.join(", ")}. ${mood.phrase}.`
+      : `${mood.phrase}.`;
 
+    const today = daily && daily[0];
     els.currentTemp.textContent = formatTemp(current.temperatureC);
     els.currentIcon.innerHTML = weatherSvg(current.icon);
     els.currentCondition.textContent = current.condition;
     els.currentFeels.textContent = `Feels like ${formatTemp(current.apparentTempC)}`;
+    els.currentHiLo.textContent = today
+      ? `High ${formatTemp(today.tempMaxC)}, low ${formatTemp(today.tempMinC)}`
+      : "Live observation";
     els.updatedAt.textContent = report.cached ? "Cached reading" : "Live reading";
 
     els.metricWind.textContent = `${Math.round(current.windSpeedKmh)} km/h`;
@@ -247,8 +334,7 @@
     els.metricCloud.textContent = `Cloud cover ${current.cloudCover}%`;
     els.metricPressure.textContent = `${Math.round(current.pressureHpa)} hPa`;
 
-    const today = daily && daily[0];
-    els.metricUv.textContent = today ? today.uvIndexMax.toFixed(1) : "--";
+    els.metricUv.textContent = today ? today.uvIndexMax.toFixed(1) : "0.0";
     els.metricPrecip.textContent = `Precipitation ${current.precipitationMm.toFixed(1)} mm`;
     if (today) {
       els.daylightSummary.textContent = `Sunrise ${formatHour(today.sunrise)}, sunset ${formatHour(today.sunset)}`;
@@ -260,9 +346,28 @@
     });
 
     renderChart(hourly);
-    renderDaily(daily);
+    renderDailyRows(els.dailyList, daily, false);
+    renderHistorySummary(history, current.temperatureC, today);
+    renderDailyRows(els.historyList, history, true);
     showStatus("");
   }
+
+  function setTab(tab) {
+    state.activeTab = tab;
+    const isForecast = tab === "forecast";
+    els.tabForecast.classList.toggle("is-active", isForecast);
+    els.tabHistory.classList.toggle("is-active", !isForecast);
+    els.tabForecast.setAttribute("aria-selected", String(isForecast));
+    els.tabHistory.setAttribute("aria-selected", String(!isForecast));
+    els.panelForecast.hidden = !isForecast;
+    els.panelHistory.hidden = isForecast;
+    els.outlookSubtitle.textContent = isForecast
+      ? "Seven-day outlook scaled across the week"
+      : "Recorded temperatures from the past seven days";
+  }
+
+  els.tabForecast.addEventListener("click", () => setTab("forecast"));
+  els.tabHistory.addEventListener("click", () => setTab("history"));
 
   async function loadWeather(params) {
     try {

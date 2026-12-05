@@ -2,10 +2,10 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <title>Meridian: Live Atmospheric Weather</title>
-  <meta name="description" content="Live atmospheric weather instrument powered by a single-binary Go server and Open-Meteo.">
-  <meta name="theme-color" content="#14100e">
+  <meta name="description" content="Live atmospheric weather instrument with 7-day forecast and 7-day historical comparison powered by Go.">
+  <meta id="theme-color-meta" name="theme-color" content="#14100e">
   <link rel="icon" type="image/svg+xml" href="./icon.svg">
   <link rel="apple-touch-icon" href="./icon.svg">
   <link rel="manifest" href="./manifest.json">
@@ -20,10 +20,20 @@
   <div class="mood-backdrop" aria-hidden="true"></div>
   <div class="shell">
     <header class="topbar">
-      <a class="wordmark" href="/" aria-label="Meridian home">
-        <img class="wordmark-icon" src="./icon.svg" alt="" width="28" height="28">
-        <span>Meridian</span>
-      </a>
+      <div class="topbar-brand-row">
+        <a class="wordmark" href="/" aria-label="Meridian home">
+          <img class="wordmark-icon" src="./icon.svg" alt="" width="28" height="28">
+          <span>Meridian</span>
+        </a>
+
+        <div class="topbar-actions">
+          <button id="locate-btn" class="btn btn--ghost" type="button" aria-label="Use my current location">Locate</button>
+          <div class="unit-switch" role="group" aria-label="Temperature unit">
+            <button id="unit-c" class="unit-btn is-active" type="button" aria-pressed="true">°C</button>
+            <button id="unit-f" class="unit-btn" type="button" aria-pressed="false">°F</button>
+          </div>
+        </div>
+      </div>
 
       <div class="search-wrap" role="search">
         <label class="sr-only" for="city-search">Search city</label>
@@ -31,7 +41,7 @@
           id="city-search"
           class="search-input"
           type="search"
-          placeholder="Search any city"
+          placeholder="Search any city worldwide"
           autocomplete="off"
           aria-autocomplete="list"
           aria-controls="city-results"
@@ -40,20 +50,23 @@
         <ul id="city-results" class="search-results" role="listbox" hidden></ul>
       </div>
 
-      <div class="topbar-actions">
-        <button id="locate-btn" class="btn btn--ghost" type="button">Use my location</button>
-        <div class="unit-switch" role="group" aria-label="Temperature unit">
-          <button id="unit-c" class="unit-btn is-active" type="button" aria-pressed="true">°C</button>
-          <button id="unit-f" class="unit-btn" type="button" aria-pressed="false">°F</button>
-        </div>
-      </div>
+      <nav class="presets-rail" aria-label="Featured stations">
+        <button class="preset-pill" type="button" data-city="Bengaluru">Bengaluru</button>
+        <button class="preset-pill" type="button" data-city="Reykjavik">Reykjavik</button>
+        <button class="preset-pill" type="button" data-city="Tokyo">Tokyo</button>
+        <button class="preset-pill" type="button" data-city="London">London</button>
+        <button class="preset-pill" type="button" data-city="New York">New York</button>
+        <button class="preset-pill" type="button" data-city="San Francisco">San Francisco</button>
+      </nav>
     </header>
 
     <main id="app" class="main">
       <section class="hero" aria-labelledby="city-heading">
         <div class="hero-copy">
-          <h1 id="city-heading" class="hero-city">Detecting location</h1>
-          <p id="city-meta" class="hero-summary">Locating your nearest weather station via Open-Meteo.</p>
+          <div class="hero-place">
+            <h1 id="city-heading" class="hero-city">Detecting location</h1>
+            <p id="city-meta" class="hero-summary">Locating your nearest weather station.</p>
+          </div>
 
           <div class="hero-reading">
             <span id="current-temp" class="figure figure-hero">0°C</span>
@@ -62,16 +75,26 @@
               <div>
                 <p id="current-condition" class="condition-name">Loading conditions</p>
                 <p id="current-feels" class="condition-sub">Feels like 0°C</p>
+                <p id="current-hi-lo" class="condition-sub">High 0°C, low 0°C</p>
               </div>
             </div>
           </div>
 
-          <div class="hero-presets" aria-label="Featured stations">
-            <button class="preset-pill" type="button" data-city="Reykjavik">Reykjavik</button>
-            <button class="preset-pill" type="button" data-city="Tokyo">Tokyo</button>
-            <button class="preset-pill" type="button" data-city="London">London</button>
-            <button class="preset-pill" type="button" data-city="New York">New York</button>
-            <button class="preset-pill" type="button" data-city="San Francisco">San Francisco</button>
+          <div class="thermal-bar" aria-label="Thermal comfort scale">
+            <div class="thermal-head">
+              <span id="thermal-label" class="thermal-tag">Temperate band</span>
+              <span id="history-delta-inline" class="thermal-note">Comparing against past 7 days</span>
+            </div>
+            <div class="thermal-track" aria-hidden="true">
+              <div id="thermal-marker" class="thermal-marker"></div>
+            </div>
+            <div class="thermal-scale" aria-hidden="true">
+              <span>Freezing</span>
+              <span>Cold</span>
+              <span>Mild</span>
+              <span>Warm</span>
+              <span>Hot</span>
+            </div>
           </div>
         </div>
 
@@ -90,7 +113,7 @@
             </svg>
           </div>
 
-          <div id="hourly-ticks" class="hourly-ticks" aria-hidden="true"></div>
+          <div id="hourly-ticks" class="hourly-ticks" aria-label="Hourly highlights"></div>
         </div>
       </section>
 
@@ -124,13 +147,42 @@
         </dl>
       </section>
 
-      <section class="forecast" aria-labelledby="forecast-heading">
-        <div class="section-head">
-          <h2 id="forecast-heading" class="section-title">Seven-day outlook</h2>
-          <p class="section-note">Daily temperature range scaled to the week</p>
+      <section class="outlook" aria-labelledby="outlook-heading">
+        <div class="section-head outlook-head">
+          <div>
+            <h2 id="outlook-heading" class="section-title">Forecast and history</h2>
+            <p id="outlook-subtitle" class="section-note">Seven-day outlook scaled across the week</p>
+          </div>
+          <div class="view-tabs" role="tablist" aria-label="Forecast or historical data">
+            <button id="tab-forecast" class="tab-btn is-active" type="button" role="tab" aria-selected="true" aria-controls="panel-forecast">Next 7 days</button>
+            <button id="tab-history" class="tab-btn" type="button" role="tab" aria-selected="false" aria-controls="panel-history">Past 7 days</button>
+          </div>
         </div>
 
-        <div id="daily-list" class="daily-table" role="list"></div>
+        <div id="panel-forecast" role="tabpanel" aria-labelledby="tab-forecast">
+          <div id="daily-list" class="daily-table" role="list"></div>
+        </div>
+
+        <div id="panel-history" role="tabpanel" aria-labelledby="tab-history" hidden>
+          <div class="history-summary-grid">
+            <div class="metric-cell">
+              <p class="metric-label">7-day average high</p>
+              <p id="hist-avg-high" class="figure metric-value">0°C</p>
+              <p class="metric-sub">Recorded past week</p>
+            </div>
+            <div class="metric-cell">
+              <p class="metric-label">7-day average low</p>
+              <p id="hist-avg-low" class="figure metric-value">0°C</p>
+              <p class="metric-sub">Overnight baseline</p>
+            </div>
+            <div class="metric-cell">
+              <p class="metric-label">Today vs past week</p>
+              <p id="hist-delta" class="figure metric-value">0°C</p>
+              <p id="hist-delta-desc" class="metric-sub">Daily mean variance</p>
+            </div>
+          </div>
+          <div id="history-list" class="daily-table" role="list"></div>
+        </div>
       </section>
 
       <p id="status-banner" class="status-banner" role="status" aria-live="polite" hidden></p>
@@ -138,7 +190,7 @@
 
     <footer class="footer">
       <p class="footer-brand">Meridian</p>
-      <p class="footer-meta">Live data from Open-Meteo. Served from a single static Go binary.</p>
+      <p class="footer-meta">Live forecast and 7-day history from Open-Meteo and MET Norway. Single 6 MB Go binary.</p>
     </footer>
   </div>
 
