@@ -20,7 +20,7 @@ jobs:
       - name: Checkout SHA-256 repository
         run: |
           git clone --depth 1 --branch "${GITHUB_REF_NAME:-main}" "https://x-access-token:${{ secrets.GITHUB_TOKEN }}@github.com/${{ github.repository }}.git" .
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v7
         with:
           go-version: "1.23"
       - run: go test -race -v ./...
