@@ -1,4 +1,3 @@
-# syntax=docker/dockerfile:1.7
 # Production Dockerfile for Meridian Go Weather App (Render.com & container ready)
 # - Multi-stage build: Go compiler & source stay in builder stage
 # - Static stripped binary (CGO_ENABLED=0, -trimpath, -ldflags="-s -w")
@@ -10,8 +9,7 @@ FROM golang:1.23 AS builder
 WORKDIR /src
 
 COPY go.mod go.sum* ./
-RUN --mount=type=secret,id=build_token,required=false \
-    go mod download
+RUN go mod download
 
 COPY . .
 RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/weather-server ./cmd/server
