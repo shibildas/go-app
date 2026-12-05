@@ -17,9 +17,11 @@ import (
 
 const (
 	defaultForecastURL  = "https://api.open-meteo.com/v1/forecast"
+	defaultFallbackURL  = "https://api.met.no/weatherapi/locationforecast/2.0/compact"
 	defaultGeocodingURL = "https://geocoding-api.open-meteo.com/v1/search"
 	defaultReverseURL   = "https://api.bigdatacloud.net/data/reverse-geocode-client"
 	defaultIPLocateURL  = "https://ipwho.is"
+	defaultUserAgent    = "meridian-weather/1.0 (https://github.com/shibildas/go-app)"
 )
 
 var (
@@ -31,6 +33,7 @@ var (
 type Client struct {
 	httpClient   *http.Client
 	forecastURL  string
+	fallbackURL  string
 	geocodingURL string
 	reverseURL   string
 	ipLocateURL  string
@@ -104,6 +107,7 @@ func NewClient(opts ...Option) *Client {
 			Transport: transport,
 		},
 		forecastURL:  defaultForecastURL,
+		fallbackURL:  defaultFallbackURL,
 		geocodingURL: defaultGeocodingURL,
 		reverseURL:   defaultReverseURL,
 		ipLocateURL:  defaultIPLocateURL,
@@ -364,6 +368,26 @@ func (c *Client) GetWeather(ctx context.Context, loc City) (Report, error) {
 		return cached, nil
 	}
 
+	report, err := c.fetchOpenMeteo(ctx, loc)
+	if err != nil {
+		fallbackReport, fbErr := c.fetchMetNorway(ctx, loc)
+		if fbErr != nil {
+			return Report{}, fmt.Errorf("%w: open-meteo (%v); met.no (%v)", ErrUpstream, err, fbErr)
+		}
+		report = fallbackReport
+	}
+
+	c.mu.Lock()
+	c.cache[key] = cacheEntry{
+		report:    report,
+		expiresAt: time.Now().Add(c.cacheTTL),
+	}
+	c.mu.Unlock()
+
+	return report, nil
+}
+
+func (c *Client) fetchOpenMeteo(ctx context.Context, loc City) (Report, error) {
 	u, err := url.Parse(c.forecastURL)
 	if err != nil {
 		return Report{}, fmt.Errorf("invalid forecast url: %w", err)
@@ -383,7 +407,7 @@ func (c *Client) GetWeather(ctx context.Context, loc City) (Report, error) {
 		return Report{}, err
 	}
 	req.Header.Set("Accept", "application/json")
-	req.Header.Set("User-Agent", "go-weather-app/1.0")
+	req.Header.Set("User-Agent", defaultUserAgent)
 
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
@@ -408,10 +432,7 @@ func (c *Client) GetWeather(ctx context.Context, loc City) (Report, error) {
 		loc.Name = fmt.Sprintf("%.2f°, %.2f°", loc.Latitude, loc.Longitude)
 	}
 
-	hourly := buildHourly(raw)
-	daily := buildDaily(raw)
-
-	report := Report{
+	return Report{
 		Location:  loc,
 		Timezone:  raw.Timezone,
 		FetchedAt: time.Now().UTC(),
@@ -431,18 +452,238 @@ func (c *Client) GetWeather(ctx context.Context, loc City) (Report, error) {
 			Icon:          icon,
 			IsDay:         isDay,
 		},
+		Hourly: buildHourly(raw),
+		Daily:  buildDaily(raw),
+	}, nil
+}
+
+type metNorwayResponse struct {
+	Properties struct {
+		Timeseries []struct {
+			Time string `json:"time"`
+			Data struct {
+				Instant struct {
+					Details struct {
+						AirPressure    float64 `json:"air_pressure_at_sea_level"`
+						AirTemperature float64 `json:"air_temperature"`
+						CloudFraction  float64 `json:"cloud_area_fraction"`
+						Humidity       float64 `json:"relative_humidity"`
+						WindDirection  float64 `json:"wind_from_direction"`
+						WindSpeedMS    float64 `json:"wind_speed"`
+					} `json:"details"`
+				} `json:"instant"`
+				Next1Hours *struct {
+					Summary struct {
+						SymbolCode string `json:"symbol_code"`
+					} `json:"summary"`
+					Details struct {
+						Precipitation float64 `json:"precipitation_amount"`
+					} `json:"details"`
+				} `json:"next_1_hours"`
+				Next6Hours *struct {
+					Summary struct {
+						SymbolCode string `json:"symbol_code"`
+					} `json:"summary"`
+					Details struct {
+						Precipitation float64 `json:"precipitation_amount"`
+					} `json:"details"`
+				} `json:"next_6_hours"`
+			} `json:"data"`
+		} `json:"timeseries"`
+	} `json:"properties"`
+}
+
+func (c *Client) fetchMetNorway(ctx context.Context, loc City) (Report, error) {
+	u, err := url.Parse(c.fallbackURL)
+	if err != nil {
+		return Report{}, err
+	}
+	params := u.Query()
+	params.Set("lat", strconv.FormatFloat(loc.Latitude, 'f', 4, 64))
+	params.Set("lon", strconv.FormatFloat(loc.Longitude, 'f', 4, 64))
+	u.RawQuery = params.Encode()
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
+	if err != nil {
+		return Report{}, err
+	}
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("User-Agent", defaultUserAgent)
+
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return Report{}, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return Report{}, fmt.Errorf("met.no status %d", resp.StatusCode)
+	}
+
+	var raw metNorwayResponse
+	if err := json.NewDecoder(resp.Body).Decode(&raw); err != nil {
+		return Report{}, err
+	}
+	series := raw.Properties.Timeseries
+	if len(series) == 0 {
+		return Report{}, errors.New("empty met.no timeseries")
+	}
+
+	first := series[0]
+	det := first.Data.Instant.Details
+	sym := ""
+	precip := 0.0
+	if first.Data.Next1Hours != nil {
+		sym = first.Data.Next1Hours.Summary.SymbolCode
+		precip = first.Data.Next1Hours.Details.Precipitation
+	} else if first.Data.Next6Hours != nil {
+		sym = first.Data.Next6Hours.Summary.SymbolCode
+		precip = first.Data.Next6Hours.Details.Precipitation
+	}
+	cond, icon, isDay := describeMetSymbol(sym)
+
+	if loc.Name == "" {
+		loc.Name = fmt.Sprintf("%.2f°, %.2f°", loc.Latitude, loc.Longitude)
+	}
+	loc.Timezone = "UTC"
+
+	hourly := make([]HourlyPoint, 0, 24)
+	for i := 0; i < len(series) && len(hourly) < 24; i++ {
+		s := series[i]
+		hSym := ""
+		hPrecip := 0.0
+		if s.Data.Next1Hours != nil {
+			hSym = s.Data.Next1Hours.Summary.SymbolCode
+			hPrecip = s.Data.Next1Hours.Details.Precipitation
+		} else if s.Data.Next6Hours != nil {
+			hSym = s.Data.Next6Hours.Summary.SymbolCode
+			hPrecip = s.Data.Next6Hours.Details.Precipitation
+		}
+		hCond, hIcon, hDay := describeMetSymbol(hSym)
+		pProb := 0
+		if hPrecip > 0 {
+			pProb = int(math.Min(100, math.Round(hPrecip*35+20)))
+		}
+		hourly = append(hourly, HourlyPoint{
+			Time:         s.Time,
+			TemperatureC: s.Data.Instant.Details.AirTemperature,
+			PrecipProb:   pProb,
+			Condition:    hCond,
+			Icon:         hIcon,
+			IsDay:        hDay,
+			WindSpeedKmh: s.Data.Instant.Details.WindSpeedMS * 3.6,
+		})
+	}
+
+	dayOrder := make([]string, 0, 7)
+	dayMap := make(map[string]*DailyPoint)
+	for _, s := range series {
+		if len(s.Time) < 10 {
+			continue
+		}
+		d := s.Time[:10]
+		t := s.Data.Instant.Details.AirTemperature
+		wKmh := s.Data.Instant.Details.WindSpeedMS * 3.6
+		dSym := ""
+		dPrecip := 0.0
+		if s.Data.Next6Hours != nil {
+			dSym = s.Data.Next6Hours.Summary.SymbolCode
+			dPrecip = s.Data.Next6Hours.Details.Precipitation
+		} else if s.Data.Next1Hours != nil {
+			dSym = s.Data.Next1Hours.Summary.SymbolCode
+			dPrecip = s.Data.Next1Hours.Details.Precipitation
+		}
+		dCond, dIcon, _ := describeMetSymbol(dSym)
+		pProb := 0
+		if dPrecip > 0 {
+			pProb = int(math.Min(100, math.Round(dPrecip*30+20)))
+		}
+
+		dp, exists := dayMap[d]
+		if !exists {
+			if len(dayOrder) >= 7 {
+				continue
+			}
+			dayOrder = append(dayOrder, d)
+			dayMap[d] = &DailyPoint{
+				Date:            d,
+				TempMaxC:        t,
+				TempMinC:        t,
+				PrecipProbMax:   pProb,
+				WindSpeedMaxKmh: wKmh,
+				Sunrise:         d + "T06:00",
+				Sunset:          d + "T18:00",
+				Condition:       dCond,
+				Icon:            dIcon,
+			}
+			continue
+		}
+		if t > dp.TempMaxC {
+			dp.TempMaxC = t
+		}
+		if t < dp.TempMinC {
+			dp.TempMinC = t
+		}
+		if pProb > dp.PrecipProbMax {
+			dp.PrecipProbMax = pProb
+		}
+		if wKmh > dp.WindSpeedMaxKmh {
+			dp.WindSpeedMaxKmh = wKmh
+		}
+	}
+
+	daily := make([]DailyPoint, 0, len(dayOrder))
+	for _, d := range dayOrder {
+		daily = append(daily, *dayMap[d])
+	}
+
+	return Report{
+		Location:  loc,
+		Timezone:  "UTC",
+		FetchedAt: time.Now().UTC(),
+		Cached:    false,
+		Current: CurrentConditions{
+			Time:          first.Time,
+			TemperatureC:  det.AirTemperature,
+			ApparentTempC: det.AirTemperature,
+			Humidity:      int(math.Round(det.Humidity)),
+			WindSpeedKmh:  det.WindSpeedMS * 3.6,
+			WindDirection: int(math.Round(det.WindDirection)),
+			PressureHpa:   det.AirPressure,
+			CloudCover:    int(math.Round(det.CloudFraction)),
+			Precipitation: precip,
+			Condition:     cond,
+			Icon:          icon,
+			IsDay:         isDay,
+		},
 		Hourly: hourly,
 		Daily:  daily,
-	}
+	}, nil
+}
 
-	c.mu.Lock()
-	c.cache[key] = cacheEntry{
-		report:    report,
-		expiresAt: time.Now().Add(c.cacheTTL),
+func describeMetSymbol(sym string) (condition, icon string, isDay bool) {
+	isDay = !strings.Contains(sym, "_night")
+	switch {
+	case strings.Contains(sym, "thunder"):
+		return "Thunderstorm", "storm", isDay
+	case strings.Contains(sym, "snow") || strings.Contains(sym, "sleet"):
+		return "Snow", "snow", isDay
+	case strings.Contains(sym, "rain"):
+		return "Rain", "rain", isDay
+	case strings.Contains(sym, "fog"):
+		return "Fog", "fog", isDay
+	case strings.Contains(sym, "clearsky"):
+		if isDay {
+			return "Clear sky", "clear-day", true
+		}
+		return "Clear night", "clear-night", false
+	case strings.Contains(sym, "fair") || strings.Contains(sym, "partlycloudy"):
+		if isDay {
+			return "Partly cloudy", "partly-cloudy-day", true
+		}
+		return "Partly cloudy", "partly-cloudy-night", false
+	default:
+		return "Cloudy", "cloudy", isDay
 	}
-	c.mu.Unlock()
-
-	return report, nil
 }
 
 func buildHourly(raw forecastResponse) []HourlyPoint {
