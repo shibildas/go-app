@@ -1,0 +1,16 @@
+# STEP 1: Built with .dockerignore active
+# .git, .env, logs, and editor configs never reach the Docker build context.
+FROM golang:1.23
+
+WORKDIR /app
+
+RUN apt-get update
+RUN apt-get install -y vim htop postgresql-client
+
+COPY . .
+
+RUN go mod download
+RUN go build -o server ./cmd/server
+
+EXPOSE 8080
+CMD ./server

@@ -1,0 +1,58 @@
+name: CI & Container Security
+
+on:
+  push:
+    branches: ["main"]
+  pull_request:
+  schedule:
+    # Weekly rebuild & vulnerability scan even when source code hasn't changed
+    - cron: "0 6 * * 1"
+
+permissions:
+  contents: read
+  security-events: write
+
+jobs:
+  test:
+    name: Go Unit Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.23"
+      - run: go test -race -v ./...
+
+  docker-build-and-scan:
+    name: Build <8 MB Image & Trivy Scan
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build production scratch image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          load: true
+          tags: go-weather:ci
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      - name: Verify image size is under 10 MB
+        run: |
+          SIZE_BYTES=$(docker image inspect go-weather:ci --format='{{.Size}}')
+          echo "Production image size: ${SIZE_BYTES} bytes"
+          test "${SIZE_BYTES}" -lt 10485760
+
+      - name: Run Trivy vulnerability scanner
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          image-ref: go-weather:ci
+          format: table
+          exit-code: "1"
+          ignore-unfixed: true
+          severity: CRITICAL,HIGH

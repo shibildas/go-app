@@ -1,0 +1,15 @@
+services:
+  - type: web
+    name: go-weather-app
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    plan: free
+    region: oregon
+    healthCheckPath: /healthz
+    autoDeploy: true
+    envVars:
+      - key: LOG_LEVEL
+        value: info
+      - key: CACHE_TTL
+        value: 5m

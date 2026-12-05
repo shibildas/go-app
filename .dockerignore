@@ -1,0 +1,25 @@
+# Version control & local secrets (never enter the Docker build context)
+.git
+.gitignore
+.env
+.env.*
+
+# Logs, test outputs, and local artifacts
+*.log
+*.out
+*.test
+coverage.*
+profile.cov
+
+# Editor & OS metadata
+.DS_Store
+.idea
+.vscode
+
+# Docker lab variants, scripts, CI, and docs
+docker/
+scripts/
+.github/
+*.md
+LICENSE
+render.yaml

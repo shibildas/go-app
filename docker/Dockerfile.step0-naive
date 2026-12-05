@@ -1,0 +1,22 @@
+# STEP 0 (BASELINE): The ~1.1 GB Naive Dockerfile
+# Problems:
+# 1. Full golang:1.23 base image (~900 MB) shipped to production
+# 2. Separate apt-get update & install with unneeded debug tools (caches stale apt lists)
+# 3. COPY . . copies everything (including .git and local .env if no .dockerignore)
+# 4. Copying source before go mod download busts cache on every 1-line edit
+# 5. Runs as root
+# 6. Shell-form CMD wraps server in /bin/sh -> SIGTERM never reaches Go (~11s SIGKILL)
+FROM golang:1.23
+
+WORKDIR /app
+
+RUN apt-get update
+RUN apt-get install -y vim htop postgresql-client
+
+COPY . .
+
+RUN go mod download
+RUN go build -o server ./cmd/server
+
+EXPOSE 8080
+CMD ./server

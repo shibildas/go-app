@@ -1,0 +1,147 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Meridian: Live Atmospheric Weather</title>
+  <meta name="description" content="Live atmospheric weather instrument powered by a single-binary Go server and Open-Meteo.">
+  <meta name="theme-color" content="#14100e">
+  <link rel="icon" type="image/svg+xml" href="./icon.svg">
+  <link rel="apple-touch-icon" href="./icon.svg">
+  <link rel="manifest" href="./manifest.json">
+  <link rel="preconnect" href="https://api.fontshare.com" crossorigin>
+  <link rel="preconnect" href="https://fonts.googleapis.com" crossorigin>
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://api.fontshare.com/v2/css?f[]=boska@500&display=swap" rel="stylesheet">
+  <link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="./styles.css">
+</head>
+<body>
+  <div class="mood-backdrop" aria-hidden="true"></div>
+  <div class="shell">
+    <header class="topbar">
+      <a class="wordmark" href="/" aria-label="Meridian home">
+        <img class="wordmark-icon" src="./icon.svg" alt="" width="28" height="28">
+        <span>Meridian</span>
+      </a>
+
+      <div class="search-wrap" role="search">
+        <label class="sr-only" for="city-search">Search city</label>
+        <input
+          id="city-search"
+          class="search-input"
+          type="search"
+          placeholder="Search any city"
+          autocomplete="off"
+          aria-autocomplete="list"
+          aria-controls="city-results"
+          aria-expanded="false"
+        >
+        <ul id="city-results" class="search-results" role="listbox" hidden></ul>
+      </div>
+
+      <div class="topbar-actions">
+        <button id="locate-btn" class="btn btn--ghost" type="button">Use my location</button>
+        <div class="unit-switch" role="group" aria-label="Temperature unit">
+          <button id="unit-c" class="unit-btn is-active" type="button" aria-pressed="true">°C</button>
+          <button id="unit-f" class="unit-btn" type="button" aria-pressed="false">°F</button>
+        </div>
+      </div>
+    </header>
+
+    <main id="app" class="main">
+      <section class="hero" aria-labelledby="city-heading">
+        <div class="hero-copy">
+          <h1 id="city-heading" class="hero-city">Detecting location</h1>
+          <p id="city-meta" class="hero-summary">Locating your nearest weather station via Open-Meteo.</p>
+
+          <div class="hero-reading">
+            <span id="current-temp" class="figure figure-hero">0°C</span>
+            <div class="hero-condition">
+              <span id="current-icon" class="weather-icon weather-icon--lg" aria-hidden="true"></span>
+              <div>
+                <p id="current-condition" class="condition-name">Loading conditions</p>
+                <p id="current-feels" class="condition-sub">Feels like 0°C</p>
+              </div>
+            </div>
+          </div>
+
+          <div class="hero-presets" aria-label="Featured stations">
+            <button class="preset-pill" type="button" data-city="Reykjavik">Reykjavik</button>
+            <button class="preset-pill" type="button" data-city="Tokyo">Tokyo</button>
+            <button class="preset-pill" type="button" data-city="London">London</button>
+            <button class="preset-pill" type="button" data-city="New York">New York</button>
+            <button class="preset-pill" type="button" data-city="San Francisco">San Francisco</button>
+          </div>
+        </div>
+
+        <div class="well chart-panel" aria-labelledby="hourly-heading">
+          <div class="panel-head">
+            <div>
+              <h2 id="hourly-heading" class="panel-title">Next 24 hours</h2>
+              <p id="hourly-range" class="panel-sub">Hourly temperature curve</p>
+            </div>
+            <p id="updated-at" class="panel-sub">Live</p>
+          </div>
+
+          <div id="hourly-chart" class="chart-canvas" role="img" aria-label="24-hour temperature forecast curve">
+            <svg viewBox="0 0 600 220" preserveAspectRatio="none" class="curve-svg">
+              <line x1="20" y1="180" x2="580" y2="180" class="chart-axis"></line>
+            </svg>
+          </div>
+
+          <div id="hourly-ticks" class="hourly-ticks" aria-hidden="true"></div>
+        </div>
+      </section>
+
+      <section class="telemetry" aria-labelledby="telemetry-heading">
+        <div class="section-head">
+          <h2 id="telemetry-heading" class="section-title">Atmospheric telemetry</h2>
+          <p id="daylight-summary" class="section-note">Sunrise pending, sunset pending</p>
+        </div>
+
+        <dl class="metrics-grid">
+          <div class="metric-cell">
+            <dt class="metric-label">Wind speed</dt>
+            <dd id="metric-wind" class="figure metric-value">0 km/h</dd>
+            <dd id="metric-wind-dir" class="metric-sub">Direction pending</dd>
+          </div>
+          <div class="metric-cell">
+            <dt class="metric-label">Humidity</dt>
+            <dd id="metric-humidity" class="figure metric-value">0%</dd>
+            <dd id="metric-cloud" class="metric-sub">Cloud cover 0%</dd>
+          </div>
+          <div class="metric-cell">
+            <dt class="metric-label">Pressure</dt>
+            <dd id="metric-pressure" class="figure metric-value">0 hPa</dd>
+            <dd class="metric-sub">Mean sea level</dd>
+          </div>
+          <div class="metric-cell">
+            <dt class="metric-label">Peak UV today</dt>
+            <dd id="metric-uv" class="figure metric-value">0.0</dd>
+            <dd id="metric-precip" class="metric-sub">Precipitation 0.0 mm</dd>
+          </div>
+        </dl>
+      </section>
+
+      <section class="forecast" aria-labelledby="forecast-heading">
+        <div class="section-head">
+          <h2 id="forecast-heading" class="section-title">Seven-day outlook</h2>
+          <p class="section-note">Daily temperature range scaled to the week</p>
+        </div>
+
+        <div id="daily-list" class="daily-table" role="list"></div>
+      </section>
+
+      <p id="status-banner" class="status-banner" role="status" aria-live="polite" hidden></p>
+    </main>
+
+    <footer class="footer">
+      <p class="footer-brand">Meridian</p>
+      <p class="footer-meta">Live data from Open-Meteo. Served from a single static Go binary.</p>
+    </footer>
+  </div>
+
+  <script src="./app.js" defer></script>
+</body>
+</html>

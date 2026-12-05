@@ -1,0 +1,20 @@
+# syntax=docker/dockerfile:1.7
+# STEP 6: Hardened Production Image (Non-Root USER 65532 + Exec-Form SIGTERM + Scratch)
+FROM golang:1.23 AS builder
+
+WORKDIR /src
+
+COPY go.mod go.sum* ./
+RUN --mount=type=secret,id=build_token,required=false \
+    go mod download
+
+COPY . .
+RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/weather-server ./cmd/server
+
+FROM scratch
+COPY --from=builder /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/
+COPY --from=builder /out/weather-server /weather-server
+
+USER 65532:65532
+EXPOSE 8080
+ENTRYPOINT ["/weather-server"]

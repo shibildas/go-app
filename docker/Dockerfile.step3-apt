@@ -1,0 +1,18 @@
+# STEP 3: Remove Debug Tools & Single-Line apt Cleanup
+# Update, install only runtime necessities, and clean /var/lib/apt/lists in ONE layer.
+FROM golang:1.23
+
+WORKDIR /app
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+
+COPY go.mod go.sum* ./
+RUN go mod download
+
+COPY . .
+RUN go build -o server ./cmd/server
+
+EXPOSE 8080
+CMD ./server

@@ -1,0 +1,532 @@
+package weather
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"math"
+	"net/http"
+	"net/url"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+)
+
+const (
+	defaultForecastURL  = "https://api.open-meteo.com/v1/forecast"
+	defaultGeocodingURL = "https://geocoding-api.open-meteo.com/v1/search"
+	defaultReverseURL   = "https://api.bigdatacloud.net/data/reverse-geocode-client"
+	defaultIPLocateURL  = "https://ipwho.is"
+)
+
+var (
+	ErrCityNotFound = errors.New("city not found")
+	ErrUpstream     = errors.New("weather upstream error")
+)
+
+// Client fetches weather and geocoding data from Open-Meteo with an in-memory TTL cache.
+type Client struct {
+	httpClient   *http.Client
+	forecastURL  string
+	geocodingURL string
+	reverseURL   string
+	ipLocateURL  string
+	cacheTTL     time.Duration
+
+	mu    sync.RWMutex
+	cache map[string]cacheEntry
+}
+
+type cacheEntry struct {
+	report    Report
+	expiresAt time.Time
+}
+
+// Option customizes a Client.
+type Option func(*Client)
+
+// WithBaseURLs overrides the Open-Meteo endpoints (primarily for testing).
+func WithBaseURLs(forecastURL, geocodingURL string) Option {
+	return func(c *Client) {
+		if forecastURL != "" {
+			c.forecastURL = forecastURL
+		}
+		if geocodingURL != "" {
+			c.geocodingURL = geocodingURL
+		}
+	}
+}
+
+// WithCacheTTL sets the in-memory report cache duration.
+func WithCacheTTL(ttl time.Duration) Option {
+	return func(c *Client) {
+		if ttl > 0 {
+			c.cacheTTL = ttl
+		}
+	}
+}
+
+// WithHTTPClient supplies a custom http.Client.
+func WithHTTPClient(hc *http.Client) Option {
+	return func(c *Client) {
+		if hc != nil {
+			c.httpClient = hc
+		}
+	}
+}
+
+// NewClient constructs a configured Open-Meteo Client.
+func NewClient(opts ...Option) *Client {
+	c := &Client{
+		httpClient: &http.Client{
+			Timeout: 8 * time.Second,
+		},
+		forecastURL:  defaultForecastURL,
+		geocodingURL: defaultGeocodingURL,
+		reverseURL:   defaultReverseURL,
+		ipLocateURL:  defaultIPLocateURL,
+		cacheTTL:     5 * time.Minute,
+		cache:        make(map[string]cacheEntry),
+	}
+	for _, opt := range opts {
+		opt(c)
+	}
+	return c
+}
+
+type reverseGeocodeResponse struct {
+	City                 string `json:"city"`
+	Locality             string `json:"locality"`
+	PrincipalSubdivision string `json:"principalSubdivision"`
+	CountryName          string `json:"countryName"`
+	CountryCode          string `json:"countryCode"`
+}
+
+// ReverseGeocode resolves latitude/longitude into a human-readable City.
+func (c *Client) ReverseGeocode(ctx context.Context, lat, lon float64) (City, error) {
+	u, err := url.Parse(c.reverseURL)
+	if err != nil {
+		return City{}, err
+	}
+	params := u.Query()
+	params.Set("latitude", strconv.FormatFloat(lat, 'f', 4, 64))
+	params.Set("longitude", strconv.FormatFloat(lon, 'f', 4, 64))
+	params.Set("localityLanguage", "en")
+	u.RawQuery = params.Encode()
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
+	if err != nil {
+		return City{}, err
+	}
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("User-Agent", "go-weather-app/1.0")
+
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return City{}, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return City{}, fmt.Errorf("%w: reverse geocode status %d", ErrUpstream, resp.StatusCode)
+	}
+
+	var raw reverseGeocodeResponse
+	if err := json.NewDecoder(resp.Body).Decode(&raw); err != nil {
+		return City{}, err
+	}
+	name := strings.TrimSpace(raw.City)
+	if name == "" {
+		name = strings.TrimSpace(raw.Locality)
+	}
+	if name == "" {
+		name = strings.TrimSpace(raw.PrincipalSubdivision)
+	}
+	return City{
+		Name:        name,
+		Region:      strings.TrimSpace(raw.PrincipalSubdivision),
+		Country:     strings.TrimSpace(raw.CountryName),
+		CountryCode: strings.TrimSpace(raw.CountryCode),
+		Latitude:    lat,
+		Longitude:   lon,
+	}, nil
+}
+
+type ipLocateResponse struct {
+	Success     bool    `json:"success"`
+	City        string  `json:"city"`
+	Region      string  `json:"region"`
+	Country     string  `json:"country"`
+	CountryCode string  `json:"country_code"`
+	Latitude    float64 `json:"latitude"`
+	Longitude   float64 `json:"longitude"`
+}
+
+// LocateByIP resolves an approximate City from a client IP address (empty string uses caller's public IP).
+func (c *Client) LocateByIP(ctx context.Context, ip string) (City, error) {
+	endpoint := strings.TrimRight(c.ipLocateURL, "/")
+	if cleanIP := strings.TrimSpace(ip); cleanIP != "" {
+		endpoint += "/" + url.PathEscape(cleanIP)
+	}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return City{}, err
+	}
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("User-Agent", "go-weather-app/1.0")
+
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return City{}, fmt.Errorf("%w: %v", ErrUpstream, err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return City{}, fmt.Errorf("%w: ip locate status %d", ErrUpstream, resp.StatusCode)
+	}
+
+	var raw ipLocateResponse
+	if err := json.NewDecoder(resp.Body).Decode(&raw); err != nil {
+		return City{}, fmt.Errorf("%w: decode ip locate: %v", ErrUpstream, err)
+	}
+	if !raw.Success || (raw.Latitude == 0 && raw.Longitude == 0) {
+		return City{}, ErrCityNotFound
+	}
+	return City{
+		Name:        strings.TrimSpace(raw.City),
+		Region:      strings.TrimSpace(raw.Region),
+		Country:     strings.TrimSpace(raw.Country),
+		CountryCode: strings.TrimSpace(raw.CountryCode),
+		Latitude:    raw.Latitude,
+		Longitude:   raw.Longitude,
+	}, nil
+}
+
+type geocodeResponse struct {
+	Results []struct {
+		Name        string  `json:"name"`
+		Admin1      string  `json:"admin1"`
+		Country     string  `json:"country"`
+		CountryCode string  `json:"country_code"`
+		Latitude    float64 `json:"latitude"`
+		Longitude   float64 `json:"longitude"`
+		Timezone    string  `json:"timezone"`
+	} `json:"results"`
+}
+
+// SearchCities queries Open-Meteo geocoding for matching places.
+func (c *Client) SearchCities(ctx context.Context, query string, limit int) ([]City, error) {
+	q := strings.TrimSpace(query)
+	if len(q) < 2 {
+		return []City{}, nil
+	}
+	if limit <= 0 || limit > 10 {
+		limit = 6
+	}
+
+	u, err := url.Parse(c.geocodingURL)
+	if err != nil {
+		return nil, fmt.Errorf("invalid geocoding url: %w", err)
+	}
+	params := u.Query()
+	params.Set("name", q)
+	params.Set("count", strconv.Itoa(limit))
+	params.Set("language", "en")
+	params.Set("format", "json")
+	u.RawQuery = params.Encode()
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("User-Agent", "go-weather-app/1.0")
+
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", ErrUpstream, err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("%w: geocoding status %d", ErrUpstream, resp.StatusCode)
+	}
+
+	var raw geocodeResponse
+	if err := json.NewDecoder(resp.Body).Decode(&raw); err != nil {
+		return nil, fmt.Errorf("%w: decode geocoding: %v", ErrUpstream, err)
+	}
+
+	cities := make([]City, 0, len(raw.Results))
+	for _, r := range raw.Results {
+		cities = append(cities, City{
+			Name:        r.Name,
+			Region:      r.Admin1,
+			Country:     r.Country,
+			CountryCode: r.CountryCode,
+			Latitude:    r.Latitude,
+			Longitude:   r.Longitude,
+			Timezone:    r.Timezone,
+		})
+	}
+	return cities, nil
+}
+
+type forecastResponse struct {
+	Timezone string `json:"timezone"`
+	Current  struct {
+		Time          string  `json:"time"`
+		Temperature   float64 `json:"temperature_2m"`
+		Humidity      int     `json:"relative_humidity_2m"`
+		ApparentTemp  float64 `json:"apparent_temperature"`
+		IsDay         int     `json:"is_day"`
+		Precipitation float64 `json:"precipitation"`
+		WeatherCode   int     `json:"weather_code"`
+		CloudCover    int     `json:"cloud_cover"`
+		Pressure      float64 `json:"pressure_msl"`
+		WindSpeed     float64 `json:"wind_speed_10m"`
+		WindDirection int     `json:"wind_direction_10m"`
+	} `json:"current"`
+	Hourly struct {
+		Time        []string  `json:"time"`
+		Temperature []float64 `json:"temperature_2m"`
+		PrecipProb  []int     `json:"precipitation_probability"`
+		WeatherCode []int     `json:"weather_code"`
+		IsDay       []int     `json:"is_day"`
+		WindSpeed   []float64 `json:"wind_speed_10m"`
+		UVIndex     []float64 `json:"uv_index"`
+	} `json:"hourly"`
+	Daily struct {
+		Time         []string  `json:"time"`
+		WeatherCode  []int     `json:"weather_code"`
+		TempMax      []float64 `json:"temperature_2m_max"`
+		TempMin      []float64 `json:"temperature_2m_min"`
+		Sunrise      []string  `json:"sunrise"`
+		Sunset       []string  `json:"sunset"`
+		UVIndexMax   []float64 `json:"uv_index_max"`
+		PrecipMax    []int     `json:"precipitation_probability_max"`
+		WindSpeedMax []float64 `json:"wind_speed_10m_max"`
+	} `json:"daily"`
+}
+
+// GetWeatherByCity resolves a city name and fetches its weather report.
+func (c *Client) GetWeatherByCity(ctx context.Context, cityName string) (Report, error) {
+	cities, err := c.SearchCities(ctx, cityName, 1)
+	if err != nil {
+		return Report{}, err
+	}
+	if len(cities) == 0 {
+		return Report{}, fmt.Errorf("%w: %q", ErrCityNotFound, cityName)
+	}
+	return c.GetWeather(ctx, cities[0])
+}
+
+// GetWeather fetches current, 24h hourly, and 7-day daily weather for a location.
+func (c *Client) GetWeather(ctx context.Context, loc City) (Report, error) {
+	key := cacheKey(loc.Latitude, loc.Longitude)
+
+	c.mu.RLock()
+	entry, ok := c.cache[key]
+	c.mu.RUnlock()
+	if ok && time.Now().Before(entry.expiresAt) {
+		cached := entry.report
+		if loc.Name != "" {
+			cached.Location.Name = loc.Name
+		}
+		if loc.Country != "" {
+			cached.Location.Country = loc.Country
+		}
+		if loc.Region != "" {
+			cached.Location.Region = loc.Region
+		}
+		cached.Cached = true
+		return cached, nil
+	}
+
+	u, err := url.Parse(c.forecastURL)
+	if err != nil {
+		return Report{}, fmt.Errorf("invalid forecast url: %w", err)
+	}
+	params := u.Query()
+	params.Set("latitude", strconv.FormatFloat(loc.Latitude, 'f', 4, 64))
+	params.Set("longitude", strconv.FormatFloat(loc.Longitude, 'f', 4, 64))
+	params.Set("current", "temperature_2m,relative_humidity_2m,apparent_temperature,is_day,precipitation,weather_code,cloud_cover,pressure_msl,wind_speed_10m,wind_direction_10m")
+	params.Set("hourly", "temperature_2m,precipitation_probability,weather_code,is_day,wind_speed_10m,uv_index")
+	params.Set("daily", "weather_code,temperature_2m_max,temperature_2m_min,sunrise,sunset,uv_index_max,precipitation_probability_max,wind_speed_10m_max")
+	params.Set("timezone", "auto")
+	params.Set("forecast_days", "7")
+	u.RawQuery = params.Encode()
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
+	if err != nil {
+		return Report{}, err
+	}
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("User-Agent", "go-weather-app/1.0")
+
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return Report{}, fmt.Errorf("%w: %v", ErrUpstream, err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		return Report{}, fmt.Errorf("%w: forecast status %d", ErrUpstream, resp.StatusCode)
+	}
+
+	var raw forecastResponse
+	if err := json.NewDecoder(resp.Body).Decode(&raw); err != nil {
+		return Report{}, fmt.Errorf("%w: decode forecast: %v", ErrUpstream, err)
+	}
+
+	isDay := raw.Current.IsDay == 1
+	cond, icon := DescribeWMO(raw.Current.WeatherCode, isDay)
+
+	loc.Timezone = raw.Timezone
+	if loc.Name == "" {
+		loc.Name = fmt.Sprintf("%.2f°, %.2f°", loc.Latitude, loc.Longitude)
+	}
+
+	hourly := buildHourly(raw)
+	daily := buildDaily(raw)
+
+	report := Report{
+		Location:  loc,
+		Timezone:  raw.Timezone,
+		FetchedAt: time.Now().UTC(),
+		Cached:    false,
+		Current: CurrentConditions{
+			Time:          raw.Current.Time,
+			TemperatureC:  raw.Current.Temperature,
+			ApparentTempC: raw.Current.ApparentTemp,
+			Humidity:      raw.Current.Humidity,
+			WindSpeedKmh:  raw.Current.WindSpeed,
+			WindDirection: raw.Current.WindDirection,
+			PressureHpa:   raw.Current.Pressure,
+			CloudCover:    raw.Current.CloudCover,
+			Precipitation: raw.Current.Precipitation,
+			WeatherCode:   raw.Current.WeatherCode,
+			Condition:     cond,
+			Icon:          icon,
+			IsDay:         isDay,
+		},
+		Hourly: hourly,
+		Daily:  daily,
+	}
+
+	c.mu.Lock()
+	c.cache[key] = cacheEntry{
+		report:    report,
+		expiresAt: time.Now().Add(c.cacheTTL),
+	}
+	c.mu.Unlock()
+
+	return report, nil
+}
+
+func buildHourly(raw forecastResponse) []HourlyPoint {
+	n := len(raw.Hourly.Time)
+	if n == 0 {
+		return []HourlyPoint{}
+	}
+	startIdx := 0
+	if raw.Current.Time != "" {
+		currentHourPrefix := raw.Current.Time
+		if len(currentHourPrefix) >= 13 {
+			currentHourPrefix = currentHourPrefix[:13]
+		}
+		for i, t := range raw.Hourly.Time {
+			if strings.HasPrefix(t, currentHourPrefix) {
+				startIdx = i
+				break
+			}
+		}
+	}
+
+	endIdx := startIdx + 24
+	if endIdx > n {
+		endIdx = n
+	}
+
+	out := make([]HourlyPoint, 0, endIdx-startIdx)
+	for i := startIdx; i < endIdx; i++ {
+		hDay := true
+		if i < len(raw.Hourly.IsDay) {
+			hDay = raw.Hourly.IsDay[i] == 1
+		}
+		code := 0
+		if i < len(raw.Hourly.WeatherCode) {
+			code = raw.Hourly.WeatherCode[i]
+		}
+		cond, icon := DescribeWMO(code, hDay)
+		pt := HourlyPoint{
+			Time:        raw.Hourly.Time[i],
+			WeatherCode: code,
+			Condition:   cond,
+			Icon:        icon,
+			IsDay:       hDay,
+		}
+		if i < len(raw.Hourly.Temperature) {
+			pt.TemperatureC = raw.Hourly.Temperature[i]
+		}
+		if i < len(raw.Hourly.PrecipProb) {
+			pt.PrecipProb = raw.Hourly.PrecipProb[i]
+		}
+		if i < len(raw.Hourly.WindSpeed) {
+			pt.WindSpeedKmh = raw.Hourly.WindSpeed[i]
+		}
+		if i < len(raw.Hourly.UVIndex) {
+			pt.UVIndex = raw.Hourly.UVIndex[i]
+		}
+		out = append(out, pt)
+	}
+	return out
+}
+
+func buildDaily(raw forecastResponse) []DailyPoint {
+	n := len(raw.Daily.Time)
+	out := make([]DailyPoint, 0, n)
+	for i := 0; i < n; i++ {
+		code := 0
+		if i < len(raw.Daily.WeatherCode) {
+			code = raw.Daily.WeatherCode[i]
+		}
+		cond, icon := DescribeWMO(code, true)
+		pt := DailyPoint{
+			Date:        raw.Daily.Time[i],
+			WeatherCode: code,
+			Condition:   cond,
+			Icon:        icon,
+		}
+		if i < len(raw.Daily.TempMax) {
+			pt.TempMaxC = raw.Daily.TempMax[i]
+		}
+		if i < len(raw.Daily.TempMin) {
+			pt.TempMinC = raw.Daily.TempMin[i]
+		}
+		if i < len(raw.Daily.PrecipMax) {
+			pt.PrecipProbMax = raw.Daily.PrecipMax[i]
+		}
+		if i < len(raw.Daily.UVIndexMax) {
+			pt.UVIndexMax = raw.Daily.UVIndexMax[i]
+		}
+		if i < len(raw.Daily.WindSpeedMax) {
+			pt.WindSpeedMaxKmh = raw.Daily.WindSpeedMax[i]
+		}
+		if i < len(raw.Daily.Sunrise) {
+			pt.Sunrise = raw.Daily.Sunrise[i]
+		}
+		if i < len(raw.Daily.Sunset) {
+			pt.Sunset = raw.Daily.Sunset[i]
+		}
+		out = append(out, pt)
+	}
+	return out
+}
+
+func cacheKey(lat, lon float64) string {
+	rLat := math.Round(lat*100) / 100
+	rLon := math.Round(lon*100) / 100
+	return fmt.Sprintf("%.2f,%.2f", rLat, rLon)
+}

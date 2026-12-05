@@ -1,0 +1,19 @@
+# STEP 4: Multi-Stage Build to FROM scratch (<8 MB)
+# Stage 1 compiles a fully static binary (CGO_ENABLED=0).
+# Stage 2 ships ONLY CA certificates (for HTTPS Open-Meteo calls) and the binary.
+FROM golang:1.23 AS builder
+
+WORKDIR /src
+
+COPY go.mod go.sum* ./
+RUN go mod download
+
+COPY . .
+RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/weather-server ./cmd/server
+
+FROM scratch
+COPY --from=builder /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/
+COPY --from=builder /out/weather-server /weather-server
+
+EXPOSE 8080
+ENTRYPOINT ["/weather-server"]

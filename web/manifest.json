@@ -1,0 +1,17 @@
+{
+  "name": "Meridian Weather",
+  "short_name": "Meridian",
+  "description": "Live atmospheric weather instrument powered by Go and Open-Meteo.",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#14100e",
+  "theme_color": "#14100e",
+  "icons": [
+    {
+      "src": "/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

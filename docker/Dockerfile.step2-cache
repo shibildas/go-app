@@ -1,0 +1,17 @@
+# STEP 2: Layer Cache Ordering
+# Copy go.mod/go.sum first so dependency downloads stay cached across source edits.
+FROM golang:1.23
+
+WORKDIR /app
+
+RUN apt-get update
+RUN apt-get install -y vim htop postgresql-client
+
+COPY go.mod go.sum* ./
+RUN go mod download
+
+COPY . .
+RUN go build -o server ./cmd/server
+
+EXPOSE 8080
+CMD ./server
