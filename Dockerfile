@@ -4,7 +4,7 @@
 # - FROM scratch + ca-certificates.crt for live HTTPS Open-Meteo requests
 # - Non-root USER 65532:65532 (distroless/scratch nonroot convention)
 # - Exec-form ENTRYPOINT so PID 1 receives SIGTERM directly (~1s graceful drain)
-FROM golang:1.23 AS builder
+FROM golang:1.27 AS builder
 
 WORKDIR /src
 
