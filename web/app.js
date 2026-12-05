@@ -51,6 +51,12 @@
 
   function formatHour(iso) {
     if (!iso || iso.length < 16) return "--:--";
+    if (iso.endsWith("Z")) {
+      const dt = new Date(iso);
+      if (!Number.isNaN(dt.getTime())) {
+        return dt.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false });
+      }
+    }
     return iso.slice(11, 16);
   }
 

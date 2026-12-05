@@ -20,6 +20,7 @@ const (
 	defaultFallbackURL  = "https://api.met.no/weatherapi/locationforecast/2.0/compact"
 	defaultGeocodingURL = "https://geocoding-api.open-meteo.com/v1/search"
 	defaultReverseURL   = "https://api.bigdatacloud.net/data/reverse-geocode-client"
+	defaultNominatimURL = "https://nominatim.openstreetmap.org/reverse"
 	defaultIPLocateURL  = "https://ipwho.is"
 	defaultUserAgent    = "meridian-weather/1.0 (https://github.com/shibildas/go-app)"
 )
@@ -130,6 +131,13 @@ type reverseGeocodeResponse struct {
 
 // ReverseGeocode resolves latitude/longitude into a human-readable City.
 func (c *Client) ReverseGeocode(ctx context.Context, lat, lon float64) (City, error) {
+	if city, err := c.reverseBigDataCloud(ctx, lat, lon); err == nil && city.Name != "" {
+		return city, nil
+	}
+	return c.reverseNominatim(ctx, lat, lon)
+}
+
+func (c *Client) reverseBigDataCloud(ctx context.Context, lat, lon float64) (City, error) {
 	u, err := url.Parse(c.reverseURL)
 	if err != nil {
 		return City{}, err
@@ -145,7 +153,7 @@ func (c *Client) ReverseGeocode(ctx context.Context, lat, lon float64) (City, er
 		return City{}, err
 	}
 	req.Header.Set("Accept", "application/json")
-	req.Header.Set("User-Agent", "go-weather-app/1.0")
+	req.Header.Set("User-Agent", defaultUserAgent)
 
 	resp, err := c.httpClient.Do(req)
 	if err != nil {
@@ -175,6 +183,71 @@ func (c *Client) ReverseGeocode(ctx context.Context, lat, lon float64) (City, er
 		Latitude:    lat,
 		Longitude:   lon,
 	}, nil
+}
+
+type nominatimResponse struct {
+	Address struct {
+		City        string `json:"city"`
+		Town        string `json:"town"`
+		Village     string `json:"village"`
+		Suburb      string `json:"suburb"`
+		State       string `json:"state"`
+		Country     string `json:"country"`
+		CountryCode string `json:"country_code"`
+	} `json:"address"`
+}
+
+func (c *Client) reverseNominatim(ctx context.Context, lat, lon float64) (City, error) {
+	u, err := url.Parse(defaultNominatimURL)
+	if err != nil {
+		return City{}, err
+	}
+	params := u.Query()
+	params.Set("format", "jsonv2")
+	params.Set("lat", strconv.FormatFloat(lat, 'f', 4, 64))
+	params.Set("lon", strconv.FormatFloat(lon, 'f', 4, 64))
+	params.Set("zoom", "10")
+	params.Set("accept-language", "en")
+	u.RawQuery = params.Encode()
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, u.String(), nil)
+	if err != nil {
+		return City{}, err
+	}
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("User-Agent", defaultUserAgent)
+
+	resp, err := c.httpClient.Do(req)
+	if err != nil {
+		return City{}, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return City{}, fmt.Errorf("%w: nominatim status %d", ErrUpstream, resp.StatusCode)
+	}
+
+	var raw nominatimResponse
+	if err := json.NewDecoder(resp.Body).Decode(&raw); err != nil {
+		return City{}, err
+	}
+	name := firstNonEmpty(raw.Address.City, raw.Address.Town, raw.Address.Village, raw.Address.Suburb, raw.Address.State)
+	return City{
+		Name:        name,
+		Region:      strings.TrimSpace(raw.Address.State),
+		Country:     strings.TrimSpace(raw.Address.Country),
+		CountryCode: strings.ToUpper(strings.TrimSpace(raw.Address.CountryCode)),
+		Latitude:    lat,
+		Longitude:   lon,
+	}, nil
+}
+
+func firstNonEmpty(vals ...string) string {
+	for _, v := range vals {
+		if s := strings.TrimSpace(v); s != "" {
+			return s
+		}
+	}
+	return ""
 }
 
 type ipLocateResponse struct {

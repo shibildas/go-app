@@ -137,7 +137,7 @@ func handleWeather(svc WeatherService, logger *slog.Logger) http.HandlerFunc {
 			revCh := make(chan weather.City, 1)
 			if loc.Name == "" {
 				go func() {
-					revCtx, cancel := context.WithTimeout(r.Context(), 2500*time.Millisecond)
+					revCtx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
 					defer cancel()
 					if resolved, revErr := svc.ReverseGeocode(revCtx, lat, lon); revErr == nil && resolved.Name != "" {
 						revCh <- resolved
